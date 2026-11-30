@@ -782,6 +782,63 @@ class TestPayrollEntry(HRMSTestSuite):
 
 		self.assertEqual(debit_entries, expected_entries)
 
+	@HRMSTestSuite.change_settings(
+		"Payroll Settings", {"process_payroll_accounting_entry_based_on_employee": 1}
+	)
+	def test_employee_wise_accrual_payable_matches_bank_entry_cost_centers(self):
+		department = create_department("Cost Center Test")
+		employee1 = make_employee(
+			"test_accrual_emp1@example.com",
+			payroll_cost_center="_Test Cost Center - _TC",
+			department=department,
+			company="_Test Company",
+		)
+		employee2 = make_employee(
+			"test_accrual_emp2@example.com", department=department, company="_Test Company"
+		)
+
+		create_assignments_with_cost_centers(employee1, employee2)
+
+		dates = get_start_end_dates("Monthly", nowdate())
+		payroll_entry = get_payroll_entry(
+			start_date=dates.start_date,
+			end_date=dates.end_date,
+			payable_account="_Test Payroll Payable - _TC",
+			currency="INR",
+			department=department,
+			company="_Test Company",
+			payment_account="Cash - _TC",
+			cost_center="Main - _TC",
+		)
+		payroll_entry.submit()
+		payroll_entry.submit_salary_slips()
+		payroll_entry.reload()
+		bank_entry = payroll_entry.make_bank_entry()
+
+		accrual_journal_entry = frappe.db.get_value(
+			"Salary Slip", {"payroll_entry": payroll_entry.name}, "journal_entry"
+		)
+		self.assertTrue(accrual_journal_entry)
+
+		def get_payable_amounts_by_cost_center(journal_entry, amount_type):
+			rows = frappe.get_all(
+				"Journal Entry Account",
+				filters={
+					"parent": journal_entry,
+					"account": "_Test Payroll Payable - _TC",
+				},
+				fields=["cost_center", amount_type],
+			)
+			amounts = {}
+			for row in rows:
+				amounts[row.cost_center] = amounts.get(row.cost_center, 0) + row.get(amount_type)
+			return amounts
+
+		accrual_credits = get_payable_amounts_by_cost_center(accrual_journal_entry, "credit")
+		bank_debits = get_payable_amounts_by_cost_center(bank_entry.name, "debit")
+
+		self.assertEqual(accrual_credits, bank_debits)
+
 	def test_validate_attendance(self):
 		company = frappe.get_doc("Company", "_Test Company")
 		employee = frappe.db.get_value("Employee", {"company": "_Test Company"})
