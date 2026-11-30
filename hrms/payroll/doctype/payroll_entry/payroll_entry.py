@@ -469,10 +469,10 @@ class PayrollEntry(Document):
 						key = (item.salary_component, cost_center)
 						component_dict[key] = component_dict.get(key, 0) + amount_against_cost_center
 
-					if employee_wise_accounting_enabled:
-						self.set_employee_based_payroll_payable_entries(
-							component_type, item.employee, amount_against_cost_center
-						)
+				if employee_wise_accounting_enabled:
+					self.set_employee_based_payroll_payable_entries(
+						component_type, item.employee, item.amount, item.salary_structure
+					)
 
 			account_details = self.get_account(component_dict=component_dict)
 
@@ -558,6 +558,23 @@ class PayrollEntry(Document):
 
 		if salary_structure and "salary_structure" not in employee_details:
 			employee_details["salary_structure"] = salary_structure
+
+	def get_cost_center_wise_amount_split(self, amount, cost_centers, precision):
+		cost_center_items = list(cost_centers.items())
+		if not cost_center_items:
+			return []
+
+		allocated_amount = 0
+		amount_split = []
+		for cost_center, percentage in cost_center_items[:-1]:
+			amount_against_cost_center = flt(amount * percentage / 100, precision)
+			allocated_amount += amount_against_cost_center
+			amount_split.append((cost_center, amount_against_cost_center))
+
+		last_cost_center = cost_center_items[-1][0]
+		amount_split.append((last_cost_center, flt(amount - allocated_amount, precision)))
+
+		return amount_split
 
 	def get_payroll_cost_centers_for_employee(self, employee, salary_structure):
 		if not hasattr(self, "employee_cost_centers"):
@@ -934,20 +951,26 @@ class PayrollEntry(Document):
 				payable_amount = (employee_details.get("earnings", 0) or 0) - (
 					employee_details.get("deductions", 0) or 0
 				)
-
-				payable_amount = self.get_accounting_entries_and_payable_amount(
-					payroll_payable_account,
-					self.cost_center,
-					payable_amount,
-					currencies,
-					company_currency,
-					0,
-					accounting_dimensions,
-					precision,
-					entry_type="payable",
-					party=employee,
-					accounts=accounts,
+				cost_centers = self.get_payroll_cost_centers_for_employee(
+					employee, employee_details.get("salary_structure")
 				)
+
+				for cost_center, amount_against_cost_center in self.get_cost_center_wise_amount_split(
+					payable_amount, cost_centers, precision
+				):
+					self.get_accounting_entries_and_payable_amount(
+						payroll_payable_account,
+						cost_center,
+						amount_against_cost_center,
+						currencies,
+						company_currency,
+						0,
+						accounting_dimensions,
+						precision,
+						entry_type="payable",
+						party=employee,
+						accounts=accounts,
+					)
 		else:
 			payable_amount = self.get_accounting_entries_and_payable_amount(
 				payroll_payable_account,
@@ -1239,8 +1262,9 @@ class PayrollEntry(Document):
 					employee, employee_details.get("salary_structure")
 				)
 
-				for cost_center, percentage in cost_centers.items():
-					amount_against_cost_center = flt(amount) * percentage / 100
+				for cost_center, amount_against_cost_center in self.get_cost_center_wise_amount_split(
+					amount, cost_centers, precision
+				):
 					accounts.append(
 						self.update_accounting_dimensions(
 							{
